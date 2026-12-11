@@ -1,5 +1,7 @@
 # rex-quickselect
 
+![demo](assets/demo.gif)
+
 A Rex port of WezTerm's [Quick Select Mode](https://wezterm.org/quickselect.html) and [herdr-quickselect](https://github.com/choplin/herdr-quickselect): pick text (URLs, paths, git SHAs, IPs, UUIDs, and 6+ digit numbers) from the focused pane's screen with a picker and copy or open it.
 
 Two actions:
