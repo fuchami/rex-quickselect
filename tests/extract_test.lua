@@ -1,9 +1,11 @@
--- Verify the extraction logic in extract.lua against fixtures, matching
--- herdr-quickselect's matcher (internal/matcher/matcher_test.go)
--- Run: lua extract_test.lua
+-- Verify the extraction logic in lua/rex_quickselect/extract.lua against
+-- fixtures, matching herdr-quickselect's matcher (internal/matcher/matcher_test.go)
+-- Run: lua tests/extract_test.lua
 
 local here = (arg and arg[0] and arg[0]:match("^(.*)/")) or "."
-local qs = dofile(here .. "/extract.lua")
+local root = here .. "/.."
+package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+local qs = require("rex_quickselect.extract")
 
 local function has(list, value)
 	for _, v in ipairs(list or {}) do
