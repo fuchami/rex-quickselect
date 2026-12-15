@@ -2,11 +2,7 @@
 -- extraction logic, and show the picker
 ---@diagnostic disable: undefined-global
 
--- Resolve this file's directory, so the checkout can live anywhere.
--- Rex's chunkname is the bare path; standard Lua uses "@path" and some use "=name"
-local src = debug.getinfo(1, "S").source or ""
-local dir = src:match("^@(.*)[/\\]") or src:match("^=(.*)[/\\]") or src:match("^(.*)[/\\]") or "./"
-local quick_select = dofile(dir .. "/extract.lua")
+local quick_select = require("rex_quickselect.extract")
 
 -- Show the picker. Returns nil when the user cancelled (not an error)
 local function pick(title, items)
