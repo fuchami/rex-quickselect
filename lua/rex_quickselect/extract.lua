@@ -3,6 +3,7 @@
 
 local icons = {
 	URL = "link",
+	Link = "link",
 	Path = "document",
 	UUID = "code",
 	["Git SHA"] = "code",
@@ -72,6 +73,48 @@ local function find_url(line, add)
 	end
 end
 
+local LEADING_PUNCT = "^[%(%[{<'\"`]+"
+local TRAILING_PUNCT = "[%.,;:!%?%)%]}>'\"`]+$"
+
+-- Fill a URL template: %0 = the whole match, %1..%9 = captures, %% = %
+local function fill_url(template, whole, caps)
+	return (template:gsub("%%([%d%%])", function(c)
+		if c == "%" then
+			return "%"
+		end
+		if c == "0" then
+			return whole
+		end
+		return caps[tonumber(c)] or ""
+	end))
+end
+
+-- User patterns match a whole whitespace-separated token (surrounding
+-- punctuation removed), like rex-fzf-links
+local function make_find_patterns(patterns)
+	return function(line, add)
+		for s, e in line:gmatch("()%S+()") do
+			local tok = line:sub(s, e - 1)
+			local lead = tok:match(LEADING_PUNCT) or ""
+			local inner = tok:sub(#lead + 1):gsub(TRAILING_PUNCT, "")
+			if inner ~= "" then
+				for _, p in ipairs(patterns) do
+					local res = { inner:find(p.match) }
+					if res[1] == 1 and res[2] == #inner then
+						local caps = {}
+						for i = 3, #res do
+							caps[i - 2] = tostring(res[i])
+						end
+						local start = s + #lead
+						add(start, start + #inner, inner, { target = fill_url(p.url, inner, caps) })
+						break
+					end
+				end
+			end
+		end
+	end
+end
+
 -- herdr's path regex: (~|\.{1,2}|/)?([A-Za-z0-9_.-]+/)+[A-Za-z0-9_.@:+-]+
 local SEG = "[%w_.%-]"
 local FINAL = "[%w_.@:+%-]"
@@ -126,9 +169,11 @@ local PATH_TOKEN = "[%w_.@:+%-/%~]+"
 
 local function find_path(line, add)
 	for s, e in line:gmatch("()" .. PATH_TOKEN .. "()") do
-		local value, m_start, m_stop = path_match(line:sub(s, e - 1))
+		local value, m_start = path_match(line:sub(s, e - 1))
 		if value then
-			add(s + m_start - 1, s + m_stop - 1, value)
+			value = value:gsub(":%d+:%d+$", ""):gsub(":%d+$", "") -- drop :line[:col]
+			local start = s + m_start - 1
+			add(start, start + #value, value)
 		end
 	end
 end
@@ -184,12 +229,48 @@ local function find_number(line, add)
 end
 
 -- Maximum number of candidates. rex.ui.pick accepts at most 2,000 items, so
--- this defaults to that. Lower it if the picker feels slow, or set nil for no cap
+-- this defaults to that. Lower it if the picker feels slow, or set opts.cap = false for no cap
 local MAX_CANDIDATES = 2000
+
+-- Keep the source line short in the picker.
+-- shortcut: subtitle is cut at 200 bytes; raise it or window around the match if full lines matter
+local MAX_SUBTITLE = 200
+
+local function subtitle_of(line)
+	local text = line:match("^%s*(.-)%s*$")
+	if #text <= MAX_SUBTITLE then
+		return text
+	end
+	local cut = text:sub(1, MAX_SUBTITLE)
+	local i = #cut
+	while i > 0 do
+		local b = cut:byte(i)
+		if b < 0x80 or b >= 0xC0 then
+			break
+		end
+		i = i - 1
+	end
+	if i == 0 then
+		return ""
+	end
+	local lead = cut:byte(i)
+	local need = 1
+	if lead >= 0xF0 then
+		need = 4
+	elseif lead >= 0xE0 then
+		need = 3
+	elseif lead >= 0xC0 then
+		need = 2
+	end
+	if #cut - i + 1 < need then
+		cut = cut:sub(1, i - 1)
+	end
+	return cut
+end
 
 -- herdr's default selectors (lower priority wins an overlap)
 local selectors = {
-	{ label = "URL", priority = 10, find = find_url },
+	{ label = "URL", priority = 10, kind = "url", find = find_url },
 	{ label = "Path", priority = 20, find = find_path },
 	{ label = "UUID", priority = 40, find = find_uuid },
 	{ label = "Git SHA", priority = 50, find = find_sha },
@@ -197,23 +278,47 @@ local selectors = {
 	{ label = "Number", priority = 70, find = find_number },
 }
 
-local function extract(screen, cap)
-	cap = cap or MAX_CANDIDATES
-	local all, line_no = {}, 0
+local function extract(screen, opts)
+	opts = opts or {}
+	local cap = opts.cap
+	if cap == nil then
+		cap = MAX_CANDIDATES
+	end
+	local patterns = opts.patterns
+	local list = { selectors[1] }
+	if patterns and #patterns > 0 then
+		list[#list + 1] = { label = "Link", priority = 15, kind = "url", find = make_find_patterns(patterns) }
+	end
+	for i = 2, #selectors do
+		list[#list + 1] = selectors[i]
+	end
+
+	local lines = {}
 	for line in (screen .. "\n"):gmatch("([^\n]*)\n") do
-		line_no = line_no + 1
+		lines[#lines + 1] = line
+	end
+
+	local items, seen = {}, {}
+	-- newest first: bottom to top, so old duplicates do not fill the cap
+	for li = #lines, 1, -1 do
+		local line = lines[li]
+		local subtitle = subtitle_of(line)
 		local found = {}
-		for _, selector in ipairs(selectors) do
-			selector.find(line, function(start, stop, value)
-				found[#found + 1] = {
-					start = start,
-					stop = stop,
-					value = value,
-					label = selector.label,
-					priority = selector.priority,
-					line_no = line_no,
-				}
-			end)
+		for _, selector in ipairs(list) do
+			if opts.kind == nil or selector.kind == opts.kind then
+				selector.find(line, function(start, stop, value, extra)
+					found[#found + 1] = {
+						start = start,
+						stop = stop,
+						value = value,
+						label = selector.label,
+						priority = selector.priority,
+						kind = selector.kind,
+						target = extra and extra.target,
+						subtitle = subtitle,
+					}
+				end)
+			end
 		end
 		-- herdr's resolution order: priority, then length, then position
 		table.sort(found, function(a, b)
@@ -228,53 +333,46 @@ local function extract(screen, cap)
 		end)
 
 		-- overlaps only matter within a line, like herdr's line check
+		local claimed = {}
 		local line_accepted = {}
 		for _, m in ipairs(found) do
 			local ok = true
-			for _, a in ipairs(line_accepted) do
-				if a.start < m.stop and m.start < a.stop then
+			for i = m.start, m.stop - 1 do
+				if claimed[i] then
 					ok = false
 					break
 				end
 			end
 			if ok then
+				for i = m.start, m.stop - 1 do
+					claimed[i] = true
+				end
 				line_accepted[#line_accepted + 1] = m
-				all[#all + 1] = m
 			end
 		end
-	end
-	-- screen order: top to bottom, left to right
-	table.sort(all, function(a, b)
-		if a.line_no ~= b.line_no then
-			return a.line_no < b.line_no
-		end
-		return a.start < b.start
-	end)
-	local items, seen = {}, {}
-	for _, m in ipairs(all) do
-		if not seen[m.value] then
-			seen[m.value] = true
-			if cap and #items >= cap then
-				break
+		-- right to left within the line is newer
+		table.sort(line_accepted, function(a, b)
+			return a.start > b.start
+		end)
+		for _, m in ipairs(line_accepted) do
+			if not seen[m.value] then
+				seen[m.value] = true
+				if cap and #items >= cap then
+					return items
+				end
+				items[#items + 1] = {
+					id = m.value,
+					title = m.value,
+					subtitle = m.subtitle,
+					icon = icons[m.label],
+					detail = m.label,
+					target = m.target or m.value,
+					kind = m.kind,
+				}
 			end
-			items[#items + 1] = { id = m.value, title = m.value, icon = icons[m.label], detail = m.label }
 		end
 	end
 	return items
 end
 
--- Take the last n lines from the text (blank lines count as lines)
-local function last_lines(text, n)
-	text = text:gsub("\n$", "") -- a single trailing newline ends the last line, it is not a blank line
-	local lines = {}
-	for line in (text .. "\n"):gmatch("([^\n]*)\n") do
-		lines[#lines + 1] = line
-	end
-	local out = {}
-	for i = math.max(1, #lines - n + 1), #lines do
-		out[#out + 1] = lines[i]
-	end
-	return table.concat(out, "\n")
-end
-
-return { extract = extract, last_lines = last_lines, MAX_CANDIDATES = MAX_CANDIDATES }
+return { extract = extract, MAX_CANDIDATES = MAX_CANDIDATES }
