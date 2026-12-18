@@ -10,15 +10,25 @@ local M = {}
 ---@param opts table
 ---@param ctx? AmberPluginContext
 function M.setup(opts, ctx)
+	opts = opts or {}
 	-- must match the user's Rex prefix; Rex exposes no API to read it here
-	local prefix = (opts or {}).prefix or "ctrl+q"
+	local prefix = opts.prefix or "ctrl+q"
+	local patterns = opts.patterns or {}
+	for i, p in ipairs(patterns) do
+		if type(p) ~= "table" or type(p.match) ~= "string" or type(p.url) ~= "string" then
+			error("rex-quickselect: patterns[" .. i .. "] needs a string match and url", 0)
+		end
+		if not pcall(string.find, "a", p.match) then
+			error("rex-quickselect: patterns[" .. i .. "] has an invalid Lua pattern: " .. p.match, 0)
+		end
+	end
 
 	rex.action({
 		name = "quick_select",
 		title = "Quick Select: copy text from the screen",
 		category = "Pane",
 		run = function()
-			local items = picker.extract(picker.read_screen())
+			local items = picker.extract(picker.read_screen(), { patterns = patterns })
 
 			if #items == 0 then
 				error("Quick Select: no candidates found", 0)
@@ -29,7 +39,7 @@ function M.setup(opts, ctx)
 				return true
 			end
 
-			local cp = rex.exec({ "pbcopy" }, { stdin = sel })
+			local cp = rex.exec({ "pbcopy" }, { stdin = sel.title })
 			if not (cp and cp.ok) then
 				error("Copy failed: " .. tostring(cp and cp.stderr), 0)
 			end
@@ -43,31 +53,12 @@ function M.setup(opts, ctx)
 		title = "Quick Select: open the selected URL",
 		category = "Pane",
 		run = function()
-			local all = picker.extract(picker.read_screen())
-
-			-- URL candidates are already validated http/https/file, so no scheme
-			-- check is needed here
-			local urls = {}
-			for _, it in ipairs(all) do
-				if it.detail == "URL" then
-					urls[#urls + 1] = it
-				end
-			end
+			-- only URL and custom pattern items carry a target to open; filter
+			-- before the cap so many other candidates cannot hide a URL
+			local urls = picker.extract(picker.read_screen(), { patterns = patterns, kind = "url" })
 
 			if #urls == 0 then
-				if #all == 0 then
-					error("Quick Select: no URLs found", 0)
-				end
-
-				local kinds = {}
-				for i, it in ipairs(all) do
-					if i > 10 then
-						kinds[#kinds + 1] = ("…%d more"):format(#all - 10)
-						break
-					end
-					kinds[#kinds + 1] = it.detail
-				end
-				error("Quick Select: no URLs found (other candidates: " .. table.concat(kinds, ", ") .. ")", 0)
+				error("Quick Select: no URLs found", 0)
 			end
 
 			local sel = picker.pick("open url>", urls)
@@ -75,7 +66,7 @@ function M.setup(opts, ctx)
 				return true
 			end
 
-			local op = rex.exec({ "open", sel })
+			local op = rex.exec({ "open", sel.target })
 			if not (op and op.ok) then
 				error("Could not open: " .. tostring(op and op.stderr), 0)
 			end

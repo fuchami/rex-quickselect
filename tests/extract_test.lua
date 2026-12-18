@@ -98,26 +98,59 @@ assert(#qs.extract("id 0xdeadbeef and #deadbe x") == 0, "no 0x or color candidat
 assert(kinds("bad 123e4567-e89b-c2d3-a456-426614174000 end").UUID == nil, "uuid version must be [1-5]")
 assert(kinds("bad 123e4567-e89b-12d3-c456-426614174000 end").UUID == nil, "uuid variant must be [89abAB]")
 
--- screen order (top to bottom) and first-occurrence dedupe
+-- newest first (bottom to top), newest occurrence wins dedupe, line as subtitle
 local ordered = qs.extract("https://example.com/z first\nplain 123456 middle\nhttps://example.com/z last")
 assert(#ordered == 2, "2 unique candidates: " .. #ordered)
-assert(ordered[1].title == "https://example.com/z", "screen order: top first")
-assert(ordered[2].title == "123456", "screen order: lower lines after")
+assert(ordered[1].title == "https://example.com/z", "newest first: bottom URL")
+assert(ordered[1].subtitle == "https://example.com/z last", "subtitle is the newest line")
+assert(ordered[2].title == "123456", "upper line after")
 
--- candidate cap: the default is MAX_CANDIDATES, an explicit cap wins
+-- paths drop a :line[:col] suffix
+local path_items = qs.extract("/Users/x/app/main.go:42:10 and src/foo.rs:7")
+assert(#path_items == 2, "2 paths: " .. #path_items)
+assert(path_items[1].title == "src/foo.rs", "drops :line")
+assert(path_items[2].title == "/Users/x/app/main.go", "drops :line:col")
+
+-- custom patterns: whole token (punctuation trimmed), fill captures, openable url
+local pats = {
+	{ match = "^(%u+%-%d+)$", url = "https://linear.app/t/issue/%1" },
+	{ match = "^#(%d+)$", url = "https://github.com/o/r/issues/%1" },
+	{ match = "^RFC(%d+)$", url = "https://www.rfc-editor.org/rfc/rfc%1?q=100%%" },
+}
+local links = qs.extract("see ENG-123, (ENG-456) and #42. mail RFC9110", { patterns = pats })
+local by_title = {}
+for _, it in ipairs(links) do
+	by_title[it.title] = it
+end
+assert(by_title["ENG-123"] and by_title["ENG-123"].target == "https://linear.app/t/issue/ENG-123", "capture fills url")
+assert(by_title["ENG-456"] and by_title["ENG-456"].detail == "Link", "punctuation around a token is trimmed")
+assert(by_title["#42"] and by_title["#42"].target == "https://github.com/o/r/issues/42", "hash pattern")
+assert(by_title["RFC9110"] and by_title["RFC9110"].target == "https://www.rfc-editor.org/rfc/rfc9110?q=100%", "%% is a literal %")
+assert(by_title["ENG-123"].kind == "url", "pattern links are openable")
+assert(#qs.extract("ENG-123", { patterns = { { match = "^(%u+%-%d+)$", url = "%0" } } }) == 1, "pattern %0 is the token")
+
+-- candidate cap: the default is MAX_CANDIDATES, an explicit cap wins, newest first
 local flood = {}
 for i = 100000, 105000 do
 	flood[i - 99999] = i
 end
 local flood_text = table.concat(flood, " ")
 assert(#qs.extract(flood_text) == qs.MAX_CANDIDATES, "the default cap is MAX_CANDIDATES")
-assert(#qs.extract(flood_text, 5) == 5, "an explicit cap is honored")
-assert(#qs.extract(flood_text, nil) == #qs.extract(flood_text), "nil uses the default")
+local capped = qs.extract(flood_text, { cap = 5 })
+assert(#capped == 5, "an explicit cap is honored")
+assert(capped[1].title == "105000", "the cap keeps the newest candidates")
+assert(qs.extract(flood_text, { cap = false })[1].title == "105000", "cap = false keeps all")
+assert(#qs.extract(flood_text, nil) == #qs.extract(flood_text), "nil opts uses the default")
 
--- Viewport line selection (last_lines): blank lines count, off-screen lines stay out
-local viewport = "above\nhttps://example.com/off-screen\nfill1\nfill2\n\n\n"
-assert(qs.last_lines(viewport, 4) == "fill1\nfill2\n\n", "last 4 lines including blanks (off-screen excluded)")
-assert(qs.last_lines("a\n\nb", 3) == "a\n\nb", "all lines when there is no trailing newline")
-assert(qs.last_lines("a\nb", 5) == "a\nb", "all lines when fewer than n")
+-- kind filter applies before the cap: newer numbers cannot hide an older URL
+local mixed = "https://example.com/old\n" .. flood_text
+assert(#qs.extract(mixed) == qs.MAX_CANDIDATES, "the mixed pane fills the cap with newer numbers")
+local only_urls = qs.extract(mixed, { kind = "url" })
+assert(#only_urls == 1 and only_urls[1].title == "https://example.com/old", "kind = url finds the older URL")
+
+-- subtitle is capped at 200 bytes without cutting a UTF-8 character
+local long_line = "https://example.com/xx " .. string.rep("é", 300)
+local long_item = qs.extract(long_line)[1]
+assert(long_item and #long_item.subtitle == 199, "subtitle stops before the split character: " .. tostring(long_item and #long_item.subtitle))
 
 print("OK")

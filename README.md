@@ -2,7 +2,7 @@
 
 ![demo](assets/demo.gif)
 
-A Rex port of WezTerm's [Quick Select Mode](https://wezterm.org/quickselect.html) and [herdr-quickselect](https://github.com/choplin/herdr-quickselect): pick text (URLs, paths, git SHAs, IPs, UUIDs, and 6+ digit numbers) from the focused pane's screen with a picker and copy or open it.
+A Rex port of WezTerm's [Quick Select Mode](https://wezterm.org/quickselect.html) and [herdr-quickselect](https://github.com/choplin/herdr-quickselect): pick text (URLs, paths, git SHAs, IPs, UUIDs, and 6+ digit numbers) from the focused pane's text with a picker and copy or open it.
 
 Two actions:
 
@@ -50,9 +50,20 @@ require("rex_quickselect").setup({ prefix = "ctrl+q" })
 
 Adjust `dir` to the checkout location, then run `rex config check` and `rex config reload`.
 
+The plugin searches the newest 512 KiB of the pane's scrollback (wrapped lines joined).
+It lists each candidate once, newest first, showing the line it came from.
+
 ## Options
 
 - `prefix` (default `"ctrl+q"`) — the Rex prefix used for the key bindings. Set it to the prefix configured in Rex.
+- `patterns` (default `{}`) — custom link patterns. Each entry has a Lua `match` that must match a whole token (surrounding punctuation is stripped) and a `url` to open, where `%0` is the token, `%1`–`%9` its captures, and `%%` a literal `%`:
+  ```lua
+  patterns = {
+    { match = "^(%u+%-%d+)$", url = "https://linear.app/your-team/issue/%1" },
+    { match = "^#(%d+)$", url = "https://github.com/your-org/your-repo/issues/%1" },
+  }
+  ```
+  Copy takes the token as shown (`ENG-123`); open uses the filled `url`.
 
 ## Keys
 
@@ -65,10 +76,11 @@ The plugin registers these keys itself with `rex.bind`.
 
 ## Test
 
-`extract.lua` is pure Lua with no Rex dependency. Run the fixture tests with:
+The tests use pure Lua (no Rex dependency). Run them with:
 
 ```sh
 lua tests/extract_test.lua
+lua tests/picker_test.lua
 ```
 
 The candidate cap is `MAX_CANDIDATES` in `extract.lua` (default 2,000).
